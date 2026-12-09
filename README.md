@@ -1,28 +1,59 @@
-<!-- mcp-name: io.github.pri-te-sh/anycubic-slicer-mcp -->
 <p align="center">
-  <a href="https://pri-te-sh.github.io/anycubic-slicer-mcp/"><img src="https://raw.githubusercontent.com/pri-te-sh/anycubic-slicer-mcp/main/docs/assets/hero.svg" alt="Anycubic Slicer MCP: your AI agent slices, checks and tunes your 3D prints in Anycubic Slicer Next" width="100%"></a>
+  <a href="#anycubic-slicer-mcp-windows-fork"><img src="docs/assets/hero.svg" alt="Anycubic Slicer MCP: your AI agent slices, checks and tunes your 3D prints in Anycubic Slicer Next" width="100%"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/pri-te-sh/anycubic-slicer-mcp/actions/workflows/tests.yml/badge.svg"></a>
-  <a href="https://pypi.org/project/anycubic-slicer-mcp/"><img alt="PyPI" src="https://img.shields.io/pypi/v/anycubic-slicer-mcp?color=005aff"></a>
+  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp"><img alt="Fork of pri-te-sh/anycubic-slicer-mcp" src="https://img.shields.io/badge/fork%20of-pri--te--sh%2Fanycubic--slicer--mcp-005aff"></a>
+  <img alt="Version 1.6.1" src="https://img.shields.io/badge/version-1.6.1-005aff">
   <img alt="Windows and macOS" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-005aff">
   <img alt="Python 3.10 or newer" src="https://img.shields.io/badge/python-3.10%2B-005aff">
   <a href="https://modelcontextprotocol.io"><img alt="MCP server" src="https://img.shields.io/badge/MCP-server-005aff"></a>
-  <a href="https://glama.ai/mcp/servers/pri-te-sh/anycubic-slicer-mcp"><img alt="Glama score for anycubic-slicer-mcp" src="https://glama.ai/mcp/servers/pri-te-sh/anycubic-slicer-mcp/badges/score.svg"></a>
-  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp/blob/main/LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-005aff"></a>
-  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp/blob/main/CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-005aff"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-005aff"></a>
+  <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-005aff"></a>
 </p>
 
 <p align="center">
-  <a href="https://pri-te-sh.github.io/anycubic-slicer-mcp/"><b>Website</b></a> ·
+  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp"><b>Original project</b></a> ·
+  <a href="#whats-different-in-this-fork">What's new</a> ·
   <a href="#install">Install</a> ·
+  <a href="docs/windows-setup.md">Windows setup</a> ·
   <a href="#tools">Tools</a> ·
   <a href="#faq">FAQ</a> ·
-  <a href="https://github.com/pri-te-sh/anycubic-slicer-mcp/blob/main/CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-# Anycubic Slicer MCP
+# Anycubic Slicer MCP (Windows fork)
+
+> **This is a fork of [pri-te-sh/anycubic-slicer-mcp](https://github.com/pri-te-sh/anycubic-slicer-mcp)** by pcb, MIT licence. All credit for the original server
+> (slicing, previews, print doctor, project planning, LAN and cloud printing) goes to that project. This fork adds
+> Windows support for the slicer-window tools, print watching, multi-material support settings and fixes found while
+> using it daily on a **Kobra S1 with ACE Pro** under Windows 11. Changes are listed below and in
+> [CHANGELOG.md](CHANGELOG.md). If you're on macOS, or don't need these additions, use the original.
+
+## What's different in this fork
+
+| Area | Change |
+|---|---|
+| Slicer window on **Windows** | `slicer_screenshot` / `slicer_click` / `restart_slicer` and the Anycubic Cloud tools now work on Windows (upstream: macOS only). Uses the Win32 API and the built-in Windows OCR, no extra permissions. Works on 4K/scaled displays and second monitors, restores a minimised window, keeps dropdown popups open. |
+| Keyboard and text input | `slicer_click(key=...)` takes combinations (`ctrl+i`, arrows, `shift+tab`...) and `type_text=` types into a field. Keys that could press a button (Enter, Space, Delete, letters...) need your yes, like guarded buttons. |
+| Sign-in prompts | An Anycubic cloud "Login Expired" prompt is detected and reported as `blocked_by`; all window input is refused until you deal with it. The server never signs in. |
+| **`watch_print`** (new) | One call: live status, a camera photo, a checklist of what to look for at this stage (first layer / later) and the slice settings of the running file, for spotting problems and tuning the next print. |
+| Multi-material supports | `slice_model` gets `support_filament`, `support_interface_filament` (e.g. a PLA release layer under PETG) and `prime_tower_position`, and reports which filament really printed base and interface. |
+| Prime tower collisions | "G-code path conflict ... WipeTower" is turned into a clear error with what to change. |
+| `open_in_slicer` with presets | With `process` / `filaments` / support settings / `prime_tower_position` / `object_position`, a model is opened as a project with exactly those settings (the window otherwise resets the process preset when it loads an STL). |
+| Mixed nozzle temperatures | PETG + PLA is refused by the slicer's command line even when *Remove mixed temperature restriction* is on in Preferences; that preference only applies to the window. The server never bypasses the check. If your slicer build has the `allow_mix_temp` command-line option (newer OrcaSlicer/BambuStudio bases), it is passed on **only** when you enabled the preference. Anycubic Slicer Next 2.0.0.7 doesn't have it, so the error explains the window route. |
+| `send_print` with plain `.gcode` | Accepts the `.gcode` that the window's export dialog writes (requires `slots=[...]`); reads model, filaments, time and weight from its header. Same preview and confirmation as before. |
+| Material families | PLA, PLA+, PLA Galaxy... may share an ACE slot (noted in the preview); PETG into a PLA slot is still refused. |
+| Exact model check | A file sliced for the Kobra S1 Max is no longer accepted by a Kobra S1 (the old check matched substrings). |
+| Windows fixes | Reads the slicer's settings file with its MD5 checksum line (user presets, current selection and multi-filament selection were missing before) and writes the checksum back correctly; fixes a crash on German Windows (`'NoneType' object has no attribute 'lower'`); closes the slicer like clicking its X. |
+
+Tested end to end on a **Kobra S1** (firmware 2.7.2.7, ACE Pro) with **Anycubic Slicer Next 2.0.0.7 on Windows 11**:
+finding the printer, status, camera, `watch_print`, the `send_print` preview and a real LAN print start with ACE slot
+mapping, slicing with support filaments, prime tower conflict detection, opening projects with presets, screenshots,
+clicks and dropdowns in the window. Not tested on real hardware: printing a plain `.gcode` (preview only), the
+"Login Expired" prompt (unit tests only).
+
+---
 
 **Anycubic Slicer MCP** is an open-source [Model Context Protocol](https://modelcontextprotocol.io) server for **Anycubic Slicer Next** on Windows and macOS. It lets Claude, Cursor, Codex, Antigravity, DeepSeek Harness or any other MCP client slice STL, 3MF, OBJ and STEP files, preview the G-code and plan a print before you commit filament to it.
 
@@ -51,7 +82,7 @@ A real run on the example gear, with a Kobra X and 0.4 mm nozzle: **30m 48s, 9.6
 
 | One layer, coloured by feature | Every layer, shaded by height | Shareable print card |
 |---|---|---|
-| <img src="https://raw.githubusercontent.com/pri-te-sh/anycubic-slicer-mcp/main/docs/assets/preview-layer-12.png" alt="Layer 12 of the gear with outer walls, inner walls and gyroid infill" width="260"> | <img src="https://raw.githubusercontent.com/pri-te-sh/anycubic-slicer-mcp/main/docs/assets/preview-all-layers.png" alt="All 45 layers of the gear shaded from dark blue at the bed to light blue at the top" width="260"> | <img src="https://raw.githubusercontent.com/pri-te-sh/anycubic-slicer-mcp/main/docs/assets/print-card.png" alt="Print card showing print time, filament, layers, infill, walls and printer" width="260"> |
+| <img src="docs/assets/preview-layer-12.png" alt="Layer 12 of the gear with outer walls, inner walls and gyroid infill" width="260"> | <img src="docs/assets/preview-all-layers.png" alt="All 45 layers of the gear shaded from dark blue at the bed to light blue at the top" width="260"> | <img src="docs/assets/print-card.png" alt="Print card showing print time, filament, layers, infill, walls and printer" width="260"> |
 
 `preview_gcode` also draws a side view for checking overhangs and supports. `animate_layers` saves a GIF of the print building up.
 
@@ -96,6 +127,7 @@ A Kobra X runs either in LAN mode or on Anycubic Cloud, not both: with LAN mode 
 - `printer_camera_snapshot` takes a photo with the built-in camera so the agent can look at the bed.
 - `send_print` uploads a sliced `.gcode.3mf` and starts it. First it shows what will happen: the file's time and weight, which slot each filament comes from, and whether the printer is idle and is the model the file was sliced for. It refuses a filament that doesn't match the slot's material.
 - `control_print` pauses, resumes or stops the current print.
+- `watch_print` combines status, a camera photo, a stage-specific checklist and the running file's settings.
 
 **Anycubic Cloud** (LAN mode off, so the phone app keeps working). Anycubic doesn't publish a cloud API, so the server goes through the slicer window, which is already signed in to your account. The server never sees your login.
 
@@ -113,13 +145,13 @@ Tested on a Kobra X with firmware 2.0.2.8 and Anycubic Slicer Next 2.0.0.3 on ma
 
 ### Drive the slicer window
 
-Some things only the window does, so the agent can use it too (macOS for now):
+Some things only the window does, so the agent can use it too (Windows and macOS):
 
 - `restart_slicer` closes the window the normal way and reopens it with the presets you chose selected and a file open. The window only loads new presets when it starts. It never force-quits: if the window is asking whether to save a project, it tells the agent to ask you.
 - `slicer_screenshot` returns a picture of just the slicer's window and the text in it.
 - `slicer_click` clicks a button by its label, for example `Slice plate` or `Cancel`. Clicks only land inside the slicer window, and only while it's in front. Buttons that start, send, pause, stop, delete or discard something are refused unless you've said yes to that exact click.
 
-Screenshots need Screen Recording permission and clicks need Accessibility permission for the app that runs the server (System Settings > Privacy & Security). Both are your call.
+On macOS, screenshots need Screen Recording permission and clicks need Accessibility permission for the app that runs the server (System Settings > Privacy & Security). Both are your call. On Windows nothing needs to be granted; the slicer must not run as administrator (Windows would drop the clicks). See [docs/windows-setup.md](docs/windows-setup.md).
 
 ### Calibration prints
 
@@ -136,27 +168,29 @@ You need:
 1. Anycubic Slicer Next, installed from Anycubic's website and opened once, with your printer selected.
 2. [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-Then install the server:
+Then install this fork straight from GitHub:
 
 ```bash
-uv tool install --python 3.13 anycubic-slicer-mcp
+uv tool install --python 3.13 git+https://github.com/tlutz-crypto/anycubic-slicer-mcp
 ```
 
-That puts an `anycubic-slicer-mcp` command on your PATH (`uv tool dir --bin` prints where).
+That puts an `anycubic-slicer-mcp` command on your PATH (`uv tool dir --bin` prints where). For camera snapshots and
+`watch_print` you also need [ffmpeg](https://ffmpeg.org/) (Windows: `winget install Gyan.FFmpeg`).
 
-To try it without installing, any MCP client can also run it straight from [PyPI](https://pypi.org/project/anycubic-slicer-mcp/) with `uvx anycubic-slicer-mcp`. It's listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/) as `io.github.pri-te-sh/anycubic-slicer-mcp`.
+> The package `anycubic-slicer-mcp` on PyPI and in the MCP Registry is the **original** project, without the changes
+> in this fork. Windows users: follow [docs/windows-setup.md](docs/windows-setup.md) for a step-by-step guide.
 
 ### Let your agent set it up
 
-Copy this into Claude Code, Cursor, Codex, Antigravity or another coding agent. The same prompt is behind the **Copy prompt for your agent** button on the [website](https://pri-te-sh.github.io/anycubic-slicer-mcp/).
+Copy this into Claude Code, Cursor, Codex, Antigravity or another coding agent.
 
 ```text
-Set up the Anycubic Slicer MCP server (https://github.com/pri-te-sh/anycubic-slicer-mcp) on this computer and connect it to the AI app you are running in.
+Set up the Anycubic Slicer MCP server, Windows fork (https://github.com/tlutz-crypto/anycubic-slicer-mcp), on this computer and connect it to the AI app you are running in.
 
 1. Check that Anycubic Slicer Next is installed. On macOS look for /Applications/AnycubicSlicerNext.app; on Windows look for C:\Program Files\AnycubicSlicerNext\AnycubicSlicerNext.exe. If it is missing, stop and ask me to install it from Anycubic's website and open it once.
 2. Check that uv is installed (run: uv --version). If it is not, show me the official install command from https://docs.astral.sh/uv/getting-started/installation/ and wait for me to run it.
 3. Install the server:
-   uv tool install --python 3.13 anycubic-slicer-mcp
+   uv tool install --python 3.13 git+https://github.com/tlutz-crypto/anycubic-slicer-mcp
 4. Find the full path of the anycubic-slicer-mcp command (run: uv tool dir --bin).
 5. Register it as a stdio MCP server named "anycubic-slicer" in the app you are running in. It needs no arguments or environment variables.
    - Claude Code: claude mcp add anycubic-slicer --scope user -- anycubic-slicer-mcp
@@ -221,9 +255,12 @@ Then ask your agent to call `slicer_status`. It should report the printer you se
 ### Update or remove
 
 ```bash
-uv tool upgrade anycubic-slicer-mcp
+uv tool install --force --python 3.13 git+https://github.com/tlutz-crypto/anycubic-slicer-mcp
 uv tool uninstall anycubic-slicer-mcp
 ```
+
+On Windows, quit the MCP client (for Claude Desktop also from the system tray) before updating: a running server
+locks its files and the update fails with "Access is denied".
 
 ## Tools
 
@@ -234,8 +271,8 @@ uv tool uninstall anycubic-slicer-mcp
 | | `get_preset` | A preset's settings with inheritance resolved, or a search for setting names |
 | | `save_user_preset` | Saves your own preset so it shows up in the slicer app |
 | | `model_info` | Size, volume, triangles, pieces, watertight check and build-volume fit |
-| | `slice_model` | G-code and `.gcode.3mf` with overrides, rotation, scale, copies and multi-colour |
-| | `open_in_slicer` | Opens a file in the slicer window when you ask |
+| | `slice_model` | G-code and `.gcode.3mf` with overrides, rotation, scale, copies, multi-colour, support/interface filament and prime tower position |
+| | `open_in_slicer` | Opens a file in the slicer window, optionally as a project with exact presets, supports, prime tower and part position |
 | Look | `gcode_summary` | Time, filament, cost, layers, first-layer time, colour changes, key settings |
 | | `preview_gcode` | Top view of one layer or all layers, or a side view |
 | | `animate_layers` | GIF of the print building up |
@@ -255,13 +292,14 @@ uv tool uninstall anycubic-slicer-mcp
 | Printer (LAN mode) | `find_printers` | Finds Anycubic printers on your network and whether LAN mode is on |
 | | `printer_status` | State, job, temperatures, errors explained, loaded filament and ACE slots |
 | | `printer_camera_snapshot` | One photo from the printer's camera (needs ffmpeg) |
-| | `send_print` | Uploads a sliced file and starts it, after you confirm |
+| | `send_print` | Uploads a sliced `.gcode.3mf` or `.gcode` and starts it, after you confirm |
+| | `watch_print` | Status, camera photo, what to check now and the running file's settings |
 | | `control_print` | Pause, resume or stop the current print, after you confirm |
 | Printer (Anycubic Cloud) | `cloud_printer_status` | The printer's state and job, read from the slicer window's Workbench |
 | | `print_from_slicer` | Starts the plate open in the slicer window through its Start Print dialog, after you confirm |
-| Slicer window (macOS) | `restart_slicer` | Reopens the window with chosen presets selected and a file open |
+| Slicer window (Windows, macOS) | `restart_slicer` | Reopens the window with chosen presets selected and a file open |
 | | `slicer_screenshot` | A picture of the slicer window and the text in it |
-| | `slicer_click` | Clicks a button by its label; print, stop and delete buttons need your yes |
+| | `slicer_click` | Clicks by label or position, presses keys, types text; print, stop and delete buttons and risky keys need your yes |
 
 It also ships seven prompts that walk the agent through common jobs: `setup_check`, `filament_from_label`, `diagnose_from_photos`, `make_it_stronger`, `multicolor_waste`, `print_this_project` and `check_my_printer`.
 
@@ -270,7 +308,9 @@ It also ships seven prompts that walk the agent through common jobs: `setup_chec
 - Nothing starts, pauses, resumes or stops a print without your yes in the chat. Each of those tools previews first, and the agent is told never to act on its own.
 - The server never connects to Anycubic Cloud itself and never reads your account login. Cloud printing goes through the slicer window, which you're signed in to.
 - LAN printer tools only talk to a printer you point them at, on your own network (public addresses are refused). The printer's address is remembered; its LAN credentials are kept in memory only.
-- Window clicks only land inside the slicer's window while it's in front, never in its title bar, and buttons that print, stop, delete or discard need your yes.
+- Window clicks only land inside the slicer's window while it's in front, never in its title bar or window buttons, and buttons that print, stop, delete or discard need your yes. So do keys that could press a focused button (Enter, Space, Delete, letters) and typing while such a button is visible.
+- If the slicer shows an Anycubic sign-in prompt, all window input is refused and you're asked to handle it. The server never signs in or types credentials.
+- Slicer checks are never switched off: mixed nozzle temperatures are only allowed through the slicer's own option and only if you enabled it in the slicer's Preferences.
 - 3MF project files that contain post-processing scripts are refused, because those scripts can run programs on your computer.
 - Settings that hold custom G-code templates can't be overridden unless you set `ANYCUBIC_MCP_ALLOW_GCODE_TEMPLATES=1`.
 - Network paths (UNC on Windows) are blocked unless you set `ANYCUBIC_MCP_ALLOW_NETWORK_PATHS=1`.
@@ -293,7 +333,7 @@ Nothing is needed for a standard install. These environment variables cover the 
 ## FAQ
 
 **Which printers work?**
-Any printer with a preset in Anycubic Slicer Next, since the server reads the slicer's own presets. That includes the Anycubic Kobra X, Kobra S1 and S1 Max, Kobra 4, Kobra 3 (V2, Max, Max V2), Kobra 2 (Neo, Plus, Pro, Max) and Kobra 1 (Plus, Max). It has been tested end to end on a Kobra X with a 0.4 mm nozzle. If you try another model, please send a [printer report](https://github.com/pri-te-sh/anycubic-slicer-mcp/issues/new?template=printer_report.yml).
+Any printer with a preset in Anycubic Slicer Next, since the server reads the slicer's own presets. That includes the Anycubic Kobra X, Kobra S1 and S1 Max, Kobra 4, Kobra 3 (V2, Max, Max V2), Kobra 2 (Neo, Plus, Pro, Max) and Kobra 1 (Plus, Max). It has been tested end to end on a Kobra X with a 0.4 mm nozzle (original project) and on a Kobra S1 with ACE Pro (this fork). If you try another model, please send a [printer report](https://github.com/tlutz-crypto/anycubic-slicer-mcp/issues/new?template=printer_report.yml).
 
 **Does it work with OrcaSlicer or Bambu Studio?**
 Not yet. It drives Anycubic Slicer Next, which is built on OrcaSlicer. Support for other OrcaSlicer-based slicers would be a welcome contribution.
@@ -304,8 +344,14 @@ Not for slicing. The server runs the slicer in the background, using the printer
 **Does it send anything to my printer?**
 Only when you say so. `send_print` (LAN mode) and `print_from_slicer` (Anycubic Cloud) start a print, and `control_print` pauses, resumes or stops one. Each shows you what it will do first and acts only after you confirm in the chat. Everything else reads.
 
+**Can it slice PETG with a PLA support interface?**
+In the window yes, from the command line only if your slicer build has the `allow_mix_temp` option and you enabled *Remove mixed temperature restriction* in Preferences. Anycubic Slicer Next 2.0.0.7 has no such option, so use `open_in_slicer` with your presets and `support_interface_filament`, slice in the window, export the `.gcode` and send it with `send_print(file=..., slots=[...])`.
+
+**My Kobra S1 isn't found although LAN mode is on.**
+If ping works but port 18910 is closed (`Test-NetConnection <ip> -Port 18910`), restart the printer once after switching LAN mode on. Port 9883 alone isn't enough: the MQTT credentials are only handed out on 18910.
+
 **Does it work with Anycubic Cloud and the phone app?**
-Yes, through the slicer window: keep LAN mode off, stay signed in to the slicer, and use `cloud_printer_status` and `print_from_slicer`. That part works on macOS for now. The LAN tools are faster and don't need the window, but LAN mode switches the cloud and the phone app's remote control off.
+Yes, through the slicer window: keep LAN mode off, stay signed in to the slicer, and use `cloud_printer_status` and `print_from_slicer`. With this fork that works on Windows and macOS (the cloud parser expects the slicer UI in English). The LAN tools are faster and don't need the window, but LAN mode switches the cloud and the phone app's remote control off.
 
 **Does it work on Linux?**
 Not yet. Windows and macOS are supported. Linux pull requests are welcome.
@@ -315,8 +361,10 @@ No. It's an independent project under the MIT licence and isn't affiliated with 
 
 ## Contributing
 
-The most useful thing you can do right now is try it on a printer other than the Kobra X and [report what happened](https://github.com/pri-te-sh/anycubic-slicer-mcp/issues/new?template=printer_report.yml). Bug fixes, new print defects for the doctor, calibration ideas and Linux support are all welcome. See [CONTRIBUTING.md](https://github.com/pri-te-sh/anycubic-slicer-mcp/blob/main/CONTRIBUTING.md) to get set up; the test suite runs without the slicer installed.
+Fixes that are useful beyond this fork are best proposed to the [original project](https://github.com/pri-te-sh/anycubic-slicer-mcp) as well.
+
+The most useful thing you can do right now is try it on a printer other than the Kobra X and [report what happened](https://github.com/tlutz-crypto/anycubic-slicer-mcp/issues/new?template=printer_report.yml). Bug fixes, new print defects for the doctor, calibration ideas and Linux support are all welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) to get set up; the test suite runs without the slicer installed.
 
 ## Licence
 
-[MIT](https://github.com/pri-te-sh/anycubic-slicer-mcp/blob/main/LICENSE)
+[MIT](LICENSE). Original work © 2026 pcb ([pri-te-sh/anycubic-slicer-mcp](https://github.com/pri-te-sh/anycubic-slicer-mcp)); fork changes © 2026 tlutz-crypto.

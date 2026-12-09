@@ -2,7 +2,8 @@
 
 When a printer's LAN mode is off it talks only to Anycubic Cloud, and the slicer window (signed in to the user's
 account) is what reaches it. This module never touches the account or its tokens: it reads the window with OCR and
-clicks the same buttons the user would. macOS only, like the window screenshots and clicks it builds on.
+clicks the same buttons the user would. macOS and Windows, like the window tools it builds on; the
+parser expects the slicer's UI in English.
 
 Two screens matter:
 - Workbench (Cloud Printer tab): the printer's state, the job, temperatures, fan, speed and the loaded slots.

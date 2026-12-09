@@ -7,7 +7,9 @@ settings are the parent's settings overlaid with its own. Hidden base presets ha
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +56,49 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def block_filaments(block: dict[str, Any]) -> list[str]:
+    """A printer's selected filaments as the slicer stores them: 'filament', 'filament_01', 'filament_02', ...
+    (older files: one 'filament' string joined with ';')."""
+    first = str(block.get("filament") or "")
+    if ";" in first:
+        return [f for f in first.split(";") if f]
+    out = [first] if first else []
+    n = 1
+    while block.get(f"filament_{n:02d}"):
+        out.append(str(block[f"filament_{n:02d}"]))
+        n += 1
+    return out
+
+
+CHECKSUM_TAG = "# MD5 checksum "
+
+
+def read_conf(path: Path) -> dict[str, Any] | None:
+    """The slicer's settings file. On Windows it ends with '# MD5 checksum <hex>' after the JSON, so it isn't
+    plain JSON; read the JSON object and ignore what follows."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        data, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def dump_conf(conf: dict[str, Any], checksum: bool) -> str:
+    """Settings-file text the slicer accepts. With checksum (Windows), the slicer checks MD5 over the JSON text with
+    LF line ends and no final newline, uppercase hex; a file that fails the check is replaced by its backup."""
+    body = json.dumps(conf, indent=4, ensure_ascii=False)
+    tail = f"\n{CHECKSUM_TAG}{hashlib.md5(body.encode('utf-8')).hexdigest().upper()}" if checksum else ""
+    return body + tail + "\n"
+
+
+def has_checksum(path: Path) -> bool:
+    try:
+        return CHECKSUM_TAG in path.read_text(encoding="utf-8-sig")[-200:]
+    except OSError:
+        return False
+
+
 class PresetLibrary:
     """An index of every preset, rebuilt with reload() so GUI changes are picked up."""
 
@@ -67,7 +112,7 @@ class PresetLibrary:
 
     # ------------------------------------------------------------------ loading
     def reload(self) -> None:
-        conf = _read_json(self.install.config_file) or {}
+        conf = read_conf(self.install.config_file) or {}
         app = conf.get("app") if isinstance(conf.get("app"), dict) else {}
         folder = str(app.get("preset_folder") or "default")
         system: dict[str, dict[str, Preset]] = {k: {} for k in KINDS}
@@ -211,18 +256,21 @@ class PresetLibrary:
     def selection(self) -> dict[str, Any]:
         """What the GUI last had selected: printer, process, filaments, colours, plate type."""
         sel: dict[str, Any] = {"machine": None, "process": None, "filaments": [], "colours": [], "bed_type": None}
-        blocks = self.conf.get("anycubic_presets")
-        block = blocks[0] if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else {}
+        blocks = [b for b in self.conf.get("anycubic_presets") or [] if isinstance(b, dict)]
         presets = self.conf.get("presets") if isinstance(self.conf.get("presets"), dict) else {}
+        # one block per printer used; the active printer is presets.machine, not necessarily the first block
+        block = next((b for b in blocks if b.get("machine") == presets.get("machine")), blocks[0] if blocks else {})
         sel["machine"] = block.get("machine") or presets.get("machine")
         sel["process"] = block.get("process") or presets.get("process")
-        fil = block.get("filament") or presets.get("filament")
-        if isinstance(fil, str):
-            sel["filaments"] = [f for f in fil.split(";") if f]
-        elif isinstance(fil, list):
-            sel["filaments"] = [f for f in fil if isinstance(f, str) and f and not f.isdigit()]
+        sel["filaments"] = block_filaments(block)
+        if not sel["filaments"]:
+            fil = presets.get("filament")
+            if isinstance(fil, str):
+                sel["filaments"] = [f for f in fil.split(";") if f]
+            elif isinstance(fil, list):
+                sel["filaments"] = [f for f in fil if isinstance(f, str) and f and not f.isdigit()]
         colours = block.get("filament_colors") or ""
-        sel["colours"] = [c for c in str(colours).split(";") if c] if colours else []
+        sel["colours"] = [c for c in re.split(r"[;,]", str(colours)) if c] if colours else []
         sel["bed_type"] = block.get("curr_bed_type")
         return sel
 

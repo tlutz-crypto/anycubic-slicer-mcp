@@ -218,3 +218,18 @@ def test_printer_host_is_remembered_without_secrets(tmp_path, monkeypatch):
 def test_request_urls_are_not_logged():
     import logging
     assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+
+
+def test_watch_report_picks_the_phase_and_raises_alerts(tmp_path):
+    from anycubic_slicer_mcp import printer as lan
+    first = lan.watch_report({"state": "printing", "job": {"layer": 2, "progress_pct": 1}, "errors": []})
+    assert first["phase"] == "first_layer" and first["active"] and not first["alerts"]
+    paused = lan.watch_report({"state": "paused", "job": {"layer": 40},
+                               "errors": [{"code": 11858, "meaning": "An ACE slot ran out of filament"}]})
+    assert paused["phase"] == "printing" and len(paused["alerts"]) == 2 and not paused["active"]
+    assert lan.watch_report({"state": "free", "errors": []})["phase"] == "idle"
+    (tmp_path / "a").mkdir()
+    g = tmp_path / "a" / "Benchy_PLA.gcode"
+    g.write_text("; layer_height = 0.2\n")
+    assert lan.find_sliced_gcode("/Benchy_PLA.gcode.3mf", [tmp_path]) == g
+    assert lan.find_sliced_gcode("other.gcode", [tmp_path]) is None and lan.find_sliced_gcode(None, [tmp_path]) is None

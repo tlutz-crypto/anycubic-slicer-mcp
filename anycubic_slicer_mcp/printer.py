@@ -17,6 +17,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -823,6 +824,46 @@ def snapshot(host: str, out: Path) -> dict:
     return {"image": str(out), "light_restored": cam_light_was == 0, "state": st.state_name(), "job": st.job_summary()}
 
 
+# ------------------------------------------------------------------ watching a print
+LOOK_FOR = {
+    "first_layer": ["lines squished flat and touching: gaps mean the nozzle is too high, ridges or see-through "
+                    "lines too low", "corners and edges stuck down, nothing dragged along by the nozzle",
+                    "skirt or purge line continuous, no blobs"],
+    "printing": ["spaghetti or loose strands in the air (part came loose or a support failed)",
+                 "corners lifting off the bed (warping)", "walls stepping sideways (layer shift)",
+                 "stringing or blobs between parts", "thin or gappy walls (under-extrusion)",
+                 "the part is still where it started on the bed"],
+}
+ACTIVE = {"printing", "running", "preheating", "auto_leveling", "resuming", "pausing"}
+
+
+def watch_report(status: dict) -> dict:
+    """What to look for in the camera photo at this point of the job, and what already needs attention."""
+    job = status.get("job") or {}
+    layer, pct = job.get("layer"), job.get("progress_pct")
+    if isinstance(layer, int):
+        phase = "first_layer" if layer <= 3 else "printing"
+    else:
+        phase = "first_layer" if isinstance(pct, (int, float)) and pct < 3 else "printing"
+    state = status.get("state")
+    alerts = [f"{e['code']}: {e['meaning']}" for e in status.get("errors") or []]
+    if state in ("paused", "pausing"):
+        alerts.append("The printer is paused; find out why (errors above, filament, the photo) before resuming.")
+    if not job:
+        phase = "idle"
+    return {"phase": phase, "look_for": LOOK_FOR.get(phase, ["the bed is empty and clean before the next print"]),
+            "alerts": alerts, "active": state in ACTIVE}
+
+
+def find_sliced_gcode(job_file: str | None, folders: list[Path]) -> Path | None:
+    """The newest local .gcode whose name matches the printer's job file, so its settings can be read."""
+    if not job_file:
+        return None
+    stem = Path(job_file).name.lower().removesuffix(".3mf").removesuffix(".gcode")
+    hits = [g for f in folders if f.is_dir() for g in f.rglob("*.gcode") if g.name.lower().removesuffix(".gcode") == stem]
+    return max(hits, key=lambda g: g.stat().st_mtime) if hits else None
+
+
 # ------------------------------------------------------------------ send a print
 # Kobra X LAN printing (community-documented, confirmed on firmware 2.0.2.8): upload the .gcode.3mf with an
 # HTTP multipart POST to the URL the printer's info report gives (fileUploadurl, port 18910, carries a one-time
@@ -855,6 +896,32 @@ def read_job_file(path: Path) -> dict:
             "filaments": fils}
 
 
+def read_gcode_job(path: Path) -> dict:
+    """The same facts as read_job_file, from a plain .gcode's own header and footer (Anycubic Slicer Next writes
+    printer model, filament types, colours, grams and time there). Only filaments that print are listed."""
+    from . import gcode as gc
+    s = gc.summarize(path)
+    st = s.get("settings") or {}
+    types = [t.strip() for t in str(st.get("filament_type") or "").split(";")]
+    if not types or not types[0]:
+        raise PrinterError(f"{path.name} has no filament information in its header; send G-code exported from "
+                           "Anycubic Slicer Next, or its .gcode.3mf.")
+    cols = [c.strip().upper() for c in str(st.get("filament_colour") or "").split(";")]
+    grams = list(s.get("filament_g") or [])
+    fils = [{"index": i, "type": t, "colour": cols[i] if i < len(cols) else "",
+             "used_g": float(grams[i]) if i < len(grams) else 0.0} for i, t in enumerate(types)]
+    used = [f for f in fils if f["used_g"] > 0] or fils[:1]
+    pred = int(s.get("time_normal_s") or 0)
+    return {"printer_model": str(st.get("printer_model") or ""), "time_s": pred,
+            "time": f"{pred // 3600}h {pred % 3600 // 60:02d}m", "weight_g": float(s.get("total_filament_g") or 0),
+            "filaments": used}
+
+
+def material_family(material: str | None) -> str:
+    """'PLA+', 'PLA Galaxy', 'PLA Silk' -> 'PLA'; 'PLA-CF' stays 'PLA-CF'; 'PETG' -> 'PETG'."""
+    return re.split(r"[\s+]", str(material or "").strip().upper())[0]
+
+
 def _rgb(hex_colour: str | None) -> list[int]:
     h = (hex_colour or "").lstrip("#")
     try:
@@ -867,9 +934,17 @@ def _colour_distance(a: str | None, b: str | None) -> float:
     return sum((x - y) ** 2 for x, y in zip(_rgb(a), _rgb(b))) ** 0.5
 
 
+def same_model(file_model: str, printer_model: str) -> bool:
+    """'Anycubic Kobra S1' (file) vs 'Kobra S1' (printer). Exact, so an S1 Max file never passes on an S1."""
+    def bare(m: str) -> str:
+        return re.sub(r"^anycubic\s+", "", m.strip().lower())
+    return bare(file_model) == bare(printer_model)
+
+
 def plan_slots(filaments: list[dict], boxes: list[dict], slots: list[int] | None) -> tuple[list[dict], list[str]]:
     """Map each filament in the file to a slot of the printer's colour unit (1-based slots for people,
     0-based ams_index for the printer). Picks by material, then nearest colour, unless slots are given."""
+    boxes = [b for b in boxes if b.get("slots")]  # a unit that reports no slots (ACE unplugged) isn't a choice
     if len(boxes) != 1:
         raise PrinterError("This printer reports " + (f"{len(boxes)} colour units" if boxes else "no colour unit") +
                            "; sending is only supported with exactly one (the Kobra X's own unit or one ACE).")
@@ -885,11 +960,17 @@ def plan_slots(filaments: list[dict], boxes: list[dict], slots: list[int] | None
             if slot is None or slot.get("state") == "empty":
                 raise PrinterError(f"Slot {want} is empty or doesn't exist.")
         else:
-            same = [s for s in loaded if str(s.get("material", "")).upper() == f["type"].upper() and s["slot"] not in used]
+            free = [s for s in loaded if s["slot"] not in used]
+            same = [s for s in free if str(s.get("material", "")).upper() == f["type"].upper()] or \
+                [s for s in free if material_family(s.get("material")) == material_family(f["type"])]
             if not same:
                 raise PrinterError(f"No loaded slot has {f['type']} for filament {i + 1}. Load it, or pass slots=[...].")
             slot = min(same, key=lambda s: _colour_distance(s.get("colour"), f["colour"]))
-        if str(slot.get("material", "")).upper() != f["type"].upper():
+        if str(slot.get("material", "")).upper() != f["type"].upper() and \
+                material_family(slot.get("material")) == material_family(f["type"]):
+            notes.append(f"Filament {i + 1} was sliced as {f['type']}; slot {slot['slot']} holds {slot.get('material')} "
+                         "(same family, printed with the file's temperatures).")
+        elif str(slot.get("material", "")).upper() != f["type"].upper():
             raise PrinterError(f"Slot {slot['slot']} has {slot.get('material')}, but filament {i + 1} was sliced as "
                                f"{f['type']}. Re-slice with the right filament or load {f['type']}.")
         if _colour_distance(slot.get("colour"), f["colour"]) > 60:
@@ -937,13 +1018,17 @@ def _start_payload(filename: str, mapping: list[dict], colours: dict[int, str]) 
 
 def send_job(host: str, path: Path, slots: list[int] | None, confirm: bool) -> dict:
     """Upload a sliced .gcode.3mf and start it, only with confirm=True. Without it, return what would happen."""
-    if path.suffix.lower() != ".3mf" or not path.name.lower().endswith(".gcode.3mf"):
-        raise PrinterError("Send a sliced .gcode.3mf (slice_model writes one next to the .gcode).")
+    plain = path.suffix.lower() == ".gcode"
+    if not plain and not path.name.lower().endswith(".gcode.3mf"):
+        raise PrinterError("Send a sliced .gcode.3mf or a .gcode exported from Anycubic Slicer Next.")
     if not path.is_file():
         raise PrinterError(f"{path} doesn't exist.")
     if path.stat().st_size > MAX_UPLOAD_BYTES:
         raise PrinterError(f"{path.name} is larger than {MAX_UPLOAD_BYTES // 2**20} MB.")
-    job = read_job_file(path)
+    if plain and slots is None:
+        raise PrinterError("A plain .gcode needs slots=[...], one ACE slot per filament it uses, in order: its header "
+                           "names materials and colours but not which spool you mean.")
+    job = read_gcode_job(path) if plain else read_job_file(path)
     with open_link(host) as link:
         for t in ("info", "print", "status"):
             link.send(t, "query")
@@ -953,7 +1038,7 @@ def send_job(host: str, path: Path, slots: list[int] | None, confirm: bool) -> d
         for topic, msg in list(link.messages):
             st.feed(topic, msg)
         model = link.c.model or ""
-        if job["printer_model"] and model and model.lower() not in job["printer_model"].lower():
+        if job["printer_model"] and model and not same_model(job["printer_model"], model):
             raise PrinterError(f"{path.name} was sliced for {job['printer_model']}, but this printer is a {model}.")
         if st.info.get("state") not in ("free", None) or st.job:
             raise PrinterError(f"The printer is busy ('{st.state_name()}'). Wait until it's idle.")

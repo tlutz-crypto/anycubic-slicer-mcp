@@ -38,6 +38,11 @@ SETTINGS_OF_INTEREST = [
     "top_shell_layers", "bottom_shell_layers", "enable_support", "support_type", "brim_type",
     "nozzle_temperature", "hot_plate_temp", "textured_plate_temp", "curr_bed_type", "enable_prime_tower",
     "filament_colour", "nozzle_diameter",
+    # what print tuning usually changes
+    "nozzle_temperature_initial_layer", "filament_flow_ratio", "retraction_length", "retraction_speed",
+    "outer_wall_speed", "inner_wall_speed", "initial_layer_speed", "fan_min_speed", "fan_max_speed",
+    # multi-material: which filament prints support and its interface, and where the prime tower stands
+    "printer_model", "support_filament", "support_interface_filament", "wipe_tower_x", "wipe_tower_y", "prime_tower_width",
 ]
 
 

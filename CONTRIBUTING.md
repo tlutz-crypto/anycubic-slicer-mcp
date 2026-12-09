@@ -7,11 +7,11 @@ Thanks for taking a look. This project lets AI agents drive Anycubic Slicer Next
 | Time | Idea |
 |---|---|
 | 5 minutes | Fix a typo or an unclear sentence in the docs |
-| 15 minutes | [Report how it works with your printer](https://github.com/pri-te-sh/anycubic-slicer-mcp/issues/new?template=printer_report.yml), even if everything worked |
+| 15 minutes | [Report how it works with your printer](https://github.com/tlutz-crypto/anycubic-slicer-mcp/issues/new?template=printer_report.yml), even if everything worked |
 | An evening | Fix a bug, add a test, add a print defect to the doctor or a material to the filament table |
 | A weekend | Linux support, another slicer built on OrcaSlicer, better previews |
 
-If you're not sure where to start, look for issues labelled [`good first issue`](https://github.com/pri-te-sh/anycubic-slicer-mcp/labels/good%20first%20issue) or open an issue describing what you'd like to do.
+If you're not sure where to start, look for issues labelled [`good first issue`](https://github.com/tlutz-crypto/anycubic-slicer-mcp/labels/good%20first%20issue) or open an issue describing what you'd like to do.
 
 ## Development setup
 

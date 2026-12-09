@@ -46,6 +46,8 @@ Anycubic Slicer Next, headless. Typical flows:
   which if unsure (find_printers finds nothing when LAN mode is off).
   LAN mode: find_printers → printer_status (state, job, temperatures, errors with their meaning, loaded slots) →
   printer_camera_snapshot. control_print pauses, resumes or stops a print. send_print uploads and starts a file.
+  watch_print combines status, camera photo, a stage-specific checklist and the running file's settings: use it
+  to watch a print and to spot what to improve.
   Cloud (LAN mode off, the phone app keeps working): everything goes through the slicer window, which is signed in
   to the user's account. cloud_printer_status reads its Workbench screen; print_from_slicer starts the plate open in
   the window through its Start Print dialog. Pause/stop on cloud: slicer_click on the Workbench's Pause or End,
@@ -59,7 +61,7 @@ Anycubic Slicer Next, headless. Typical flows:
   print_from_slicer.
 - Slicer window: open_in_slicer shows a file; restart_slicer reopens the window with chosen presets selected (and makes
   it load newly saved presets); slicer_screenshot shows you the window and its text; slicer_click clicks a button by
-  its text (macOS, needs the user's Accessibility permission). Use them when the user wants to see or do something
+  its text (Windows, or macOS with the user's Accessibility permission). Use them when the user wants to see or do something
   in the window itself.
 Never claim a print is safe without the user checking the preview. Nothing reaches a printer except send_print,
 control_print, the camera start/stop of printer_camera_snapshot, print_from_slicer and confirmed slicer_click
@@ -155,6 +157,8 @@ def slicer_status() -> dict:
         "preset_counts": {k: len([p for p in LIB.all(k).values() if p.selectable]) for k in ("machine", "process", "filament")},
         "gui_selection": {**sel, "build_volume": bed},
         "state_dir": str(state_dir()),
+        "mixed_temperatures": {"off": "not allowed in Preferences", "passed": "allowed in Preferences; passed to the command line",
+                               "unsupported": "allowed in Preferences, but this slicer's command line has no switch for it: slice PETG+PLA in the window"}[SLICER.mixed_temp_state()],
     }
 
 
@@ -278,6 +282,20 @@ def model_info(path: ModelPath, printer: Printer = None) -> dict:
     return info
 
 
+def _support_overrides(overrides: dict | None, base: int | None, interface: int | None,
+                       tower: list[float] | None) -> dict | None:
+    out = dict(overrides or {})
+    for key, v in (("support_filament", base), ("support_interface_filament", interface)):
+        if v is not None:
+            _bounded(key, v, 0, 16)
+            out[key] = str(int(v))
+    if tower is not None:
+        if len(tower) != 2 or any(not 0 <= c <= 1000 for c in tower):
+            raise ValueError("prime_tower_position must be [x, y] in mm on the bed.")
+        out["wipe_tower_x"], out["wipe_tower_y"] = str(tower[0]), str(tower[1])
+    return out or None
+
+
 @mcp.tool(title="Slice a model", annotations=_ann("Slice a model"))
 @threaded
 def slice_model(
@@ -298,6 +316,9 @@ def slice_model(
     filament_colours: Annotated[list[str] | None, Field(description="Multi-colour: '#RRGGBB' for each filament slot, matching the loaded spools.")] = None,
     bed_type: Annotated[str | None, Field(description="Plate type, e.g. 'Textured PEI Plate', 'Smooth PEI Plate', 'Cool Plate'. Default: the selected plate.")] = None,
     timeout_s: Annotated[int, Field(description="Give up after this many seconds, 30 to 7200.")] = 900,
+    support_filament: Annotated[int | None, Field(description="Filament (1-based) for the support base; 0 = default (the object's filament). Omit to keep the process preset's value.")] = None,
+    support_interface_filament: Annotated[int | None, Field(description="Filament (1-based) for the support interface, e.g. 2 for a PLA release layer under PETG; 0 = default.")] = None,
+    prime_tower_position: Annotated[list[float] | None, Field(description="Prime tower [x, y] in mm on the bed, e.g. to move it away from a part it collides with.")] = None,
 ) -> dict:
     """Slice 3D models into printer-ready G-code with Anycubic Slicer Next, running locally.
 
@@ -305,8 +326,12 @@ def slice_model(
     of parts use plan_project and slice_project. Writes <name>.gcode and <name>.gcode.3mf (send the .gcode.3mf to
     the printer) to output_dir, replacing files of the same name; takes seconds to a few minutes. Returns print
     time, grams, cost, layers, per-filament use, the output paths and slicer warnings, which flag overrides the
-    slicer clamped or ignored. It never sends anything to a printer."""
+    slicer clamped or ignored, plus support_filaments: which filament really printed support base and interface.
+    Multi-material with very different nozzle temperatures (PETG + PLA) is refused by the slicer's command line even
+    when the window allows it; the error then says how to go through the window instead. It never sends anything to
+    a printer."""
     _bounded("plate", plate, 0, 99); _bounded("copies", copies, 1, 200); _bounded("timeout_s", timeout_s, 30, 7200)
+    overrides = _support_overrides(overrides, support_filament, support_interface_filament, prime_tower_position)
     return SLICER.slice(SliceRequest(
         models=models, printer=printer, process=process, filaments=filaments, overrides=overrides,
         output_dir=output_dir, output_name=output_name, plate=plate, arrange=arrange, orient=orient,
@@ -410,18 +435,53 @@ def print_card(
 @threaded
 def open_in_slicer(
     path: Annotated[str, Field(description="A model (STL, OBJ, 3MF, STEP), a .gcode or a .gcode.3mf on this computer.")],
-) -> str:
+    printer: Printer = None,
+    process: Process = None,
+    filaments: Filaments = None,
+    overrides: Annotated[dict | None, Field(description="Extra settings baked into the opened project, like slice_model's overrides.")] = None,
+    support_filament: Annotated[int | None, Field(description="Filament (1-based) for the support base; 0 = default.")] = None,
+    support_interface_filament: Annotated[int | None, Field(description="Filament (1-based) for the support interface; 0 = default.")] = None,
+    prime_tower_position: Annotated[list[float] | None, Field(description="Prime tower [x, y] in mm, written into the project so the window shows it there.")] = None,
+    object_position: Annotated[list[float] | None, Field(description="Where to put the part, [x, y] in mm of its origin on the bed (single part only).")] = None,
+) -> dict:
     """Open a file in the Anycubic Slicer Next window on the user's screen.
 
-    Only call it when the user asks to see or edit something in the slicer; every other tool works without the
-    window. 3MF files are checked for post-processing scripts first and refused if they have one. Changes no
-    files."""
+    Only call it when the user asks to see or edit something in the slicer, or to slice there (e.g. PETG + PLA, which
+    only the window allows). Loading a bare model makes the window fall back to its default process preset; with
+    process, filaments or overrides a model is first saved as a project .3mf (Documents/Anycubic Slicer MCP/projects)
+    with exactly those settings and that project is opened. Nothing is sliced here. 3MF files are checked for
+    post-processing scripts first and refused if they have one."""
     p = checked_file(path, MODEL_SUFFIXES | gc.GCODE_SUFFIXES | {".gcode.3mf"})
     if p.suffix.lower() == ".3mf":
         from .slicer import scan_3mf
         scan_3mf(p)
+    overrides = _support_overrides(overrides, support_filament, support_interface_filament, None)
+    for name, xy in (("prime_tower_position", prime_tower_position), ("object_position", object_position)):
+        if xy is not None and (len(xy) != 2 or any(not 0 <= c <= 1000 for c in xy)):
+            raise ValueError(f"{name} must be [x, y] in mm on the bed.")
+    wants = bool(process or filaments or overrides or printer or prime_tower_position or object_position)
+    is_model = p.suffix.lower() in MODEL_SUFFIXES and not p.name.lower().endswith(".gcode.3mf")
+    if wants and not is_model:
+        raise ValueError("Presets can only be applied when opening a model, not G-code.")
+    if wants:
+        project, used = SLICER.export_project(
+            SliceRequest(models=[str(p)], printer=printer, process=process, filaments=filaments, overrides=overrides),
+            _default_out() / "projects")
+        from .slicer import place_in_project
+        placed = place_in_project(project, prime_tower_position, object_position)
+        SLICER.open_in_gui(project)
+        return {"opened": str(project), "from": p.name, "printer": used["printer"], "process": used["process"],
+                "filaments": used["filaments"], "overrides_applied": used["overrides_applied"], **placed,
+                "note": "The window shows these as the project's settings (marked modified if they differ from the "
+                        "saved preset). Give it ~15 s, then slicer_screenshot to check."}
     SLICER.open_in_gui(p)
-    return f"Opened {p.name} in Anycubic Slicer Next."
+    LIB.reload()
+    sel = LIB.selection()
+    out = {"opened": p.name}
+    if is_model:
+        out["warning"] = (f"The window applies its own process preset when it loads a model (last saved selection: "
+                          f"{sel['process'] or 'unknown'}). Pass process=/filaments= to open it with exact presets.")
+    return out
 
 
 # ======================================================================== planning
@@ -923,6 +983,46 @@ def printer_camera_snapshot(
     return [Image(data=out.read_bytes(), format="jpeg"), json.dumps(meta)]
 
 
+@mcp.tool(title="Watch a running print", annotations=_ann("Watch a running print", read_only=True, open_world=True))
+@threaded
+@_lan
+def watch_print(
+    host: PrinterHost = None,
+    camera: Annotated[bool, Field(description="Also take a camera photo (about 10-20 s). Default true.")] = True,
+    gcode: Annotated[str | None, Field(description="The sliced .gcode of the running job, if it isn't in the server's output folder. Its settings are returned for tuning.")] = None,
+) -> list:
+    """One look at a running print: live state, progress and errors, a camera photo, what to check in that photo
+    at this stage of the job, and the slice settings of the running file.
+
+    Use it whenever the user asks how a print is going, or repeatedly while they want it watched. Look hard at the
+    photo against look_for. If you see a defect: tell the user what and where, name the likely cause from the
+    settings, and if it will ruin the print offer control_print pause (never pause on your own). For tuning the next
+    print, call diagnose_print with the defect ids and the process/filament from settings, and offer save_user_preset.
+    Read-only on the printer, apart from switching the camera stream on and off for the photo."""
+    h = lan.resolve_host(host)
+    status = lan.status(h, 8)
+    lan.remember_host(h)
+    report = {**lan.watch_report(status), "status": status}
+    out: list = []
+    if camera and status.get("camera_present") is not False:
+        folder = _default_out() / "printer"
+        folder.mkdir(parents=True, exist_ok=True)
+        shot = folder / time.strftime("printer-%Y%m%d-%H%M%S.jpg")
+        try:
+            lan.snapshot(h, shot)
+            out.append(Image(data=shot.read_bytes(), format="jpeg"))
+        except lan.PrinterError as e:  # a status without a photo is still worth returning
+            report["camera_error"] = str(e)
+    g = Path(gcode).expanduser() if gcode else lan.find_sliced_gcode((status.get("job") or {}).get("file"), [_default_out()])
+    if g and g.is_file():
+        summary = gc.summarize(g)
+        report["settings"] = {"from": str(g), **summary["settings"]}
+    elif status.get("job"):
+        report["settings_note"] = ("The running file's settings weren't found locally; pass gcode= if the user knows "
+                                   "where its .gcode is, or ask which process and filament it was sliced with.")
+    return [*out, json.dumps(report)]
+
+
 @mcp.tool(title="Pause, resume or stop a print",
           annotations=_ann("Pause, resume or stop a print", destructive=True, idempotent=False, open_world=True))
 @threaded
@@ -948,12 +1048,12 @@ def control_print(
 @threaded
 @_lan
 def send_print(
-    file: Annotated[str, Field(description="A sliced .gcode.3mf on this computer, e.g. the gcode_3mf path slice_model returned.")],
+    file: Annotated[str, Field(description="A sliced .gcode.3mf (e.g. slice_model's gcode_3mf), or a .gcode exported from the slicer window (then slots is required).")],
     confirm: Annotated[bool, Field(description="False (default) only previews. Set True only after the user has said yes to this print in this conversation.")] = False,
-    slots: Annotated[list[int] | None, Field(description="Colour-unit slot (1-4) for each filament in the file, in order, e.g. [4]. Omit to pick by material and nearest colour.")] = None,
+    slots: Annotated[list[int] | None, Field(description="Colour-unit slot (1-4) for each filament the file prints with, in order, e.g. [3, 4]. Required for a plain .gcode; for a .gcode.3mf omit to pick by material and nearest colour.")] = None,
     host: PrinterHost = None,
 ) -> dict:
-    """Upload a sliced .gcode.3mf to the printer over LAN mode and start printing it, after the user confirms.
+    """Upload a sliced .gcode.3mf or .gcode to the printer over LAN mode and start printing it, after the user confirms.
 
     Call it first without confirm: it reads the file (printer model, time, weight, filaments), checks the printer is
     idle and is the model the file was sliced for, and maps each filament to a loaded slot of the colour unit,
@@ -961,10 +1061,11 @@ def send_print(
     explicit yes call again with confirm=True. Then it uploads the file (up to a few minutes for big files), sends the
     start command and waits for the printer to report that it's heating or printing. Starting a print heats the nozzle
     and bed and moves the head; never send one on your own initiative. Supports one colour unit (the Kobra X's own
-    4-slot unit or a single ACE)."""
+    4-slot unit or a single ACE). A plain .gcode (what the window's export offers) is read from its own header and
+    needs slots; materials of one family (PLA, PLA+, PLA Galaxy) may share a slot, with a note in the preview."""
     h = lan.resolve_host(host)
     p = Path(file).expanduser().resolve()
-    if p.is_file():
+    if p.is_file() and p.suffix.lower() == ".3mf":
         from .slicer import scan_3mf
         scan_3mf(p)
     return lan.send_job(h, p, slots, bool(confirm))
@@ -979,10 +1080,18 @@ def _remember(meta: dict, items: list) -> None:
     _LAST_SHOT.update(size=tuple(meta["image_size"]), items=items)
 
 
+LOGIN_BLOCK = ("An Anycubic cloud sign-in prompt ('{0}') is open and blocks the slicer window. Claude doesn't sign "
+               "in or answer it: ask the user to sign in or close it, then take a new slicer_screenshot.")
+
+
 def _window_shot(extra: dict | None = None) -> list:
     meta, items = cloud.capture(INSTALL)
     _remember(meta, items)
-    meta = {**meta, "text": win.compact(items), **(extra or {})}
+    dialogs = win.other_windows()
+    login = win.login_prompt(dialogs + [i["text"] for i in items])
+    _LAST_SHOT["blocked"] = LOGIN_BLOCK.format(login) if login else None
+    meta = {**meta, "text": win.compact(items), **(extra or {}),
+            **({"dialogs": dialogs} if dialogs else {}), **({"blocked_by": _LAST_SHOT["blocked"]} if login else {})}
     meta.pop("image", None)
     return [Image(data=cloud.SHOT.read_bytes(), format="png"), json.dumps(meta)]
 
@@ -1035,8 +1144,13 @@ def slicer_screenshot() -> list:
 
     Use it to see what the user sees: which presets are selected, the sliced time and weight, a dialog that's waiting
     for an answer. The text list gives each line read from the window as [text, x, y] in the image's pixels, which is
-    what slicer_click takes. macOS only for now; needs Screen Recording permission for the app running this server."""
+    what slicer_click takes. macOS (needs Screen Recording permission for the app running this server) and Windows."""
     return _window_shot()
+
+
+# Keys that move focus, scroll or edit the clipboard/selection but never press a button or answer a dialog.
+FREE_KEYS = {"tab", "shift+tab", "escape", "up", "down", "left", "right", "pageup", "pagedown", "home", "end",
+             "ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+z", "ctrl+y", "ctrl+i", "ctrl+r"}
 
 
 @mcp.tool(title="Click in the slicer window", annotations=_ann("Click in the slicer window", destructive=True, idempotent=False))
@@ -1047,21 +1161,38 @@ def slicer_click(
     x: Annotated[float | None, Field(description="Or: X in pixels of the latest slicer_screenshot image.")] = None,
     y: Annotated[float | None, Field(description="Or: Y in pixels of the latest slicer_screenshot image.")] = None,
     double: Annotated[bool, Field(description="Double-click instead of a single click.")] = False,
-    key: Annotated[str | None, Field(description="Instead of clicking, press one key: return, escape, tab, space or delete.")] = None,
+    key: Annotated[str | None, Field(description="Instead of clicking, press a key or combination: tab, shift+tab, escape, up/down/left/right, pageup/pagedown, home/end, ctrl+a/c/x/v/z/y/i/r freely; return, space, delete, backspace, letters and any other combination need confirm=True (they can press a focused button). Combinations and arrows on Windows only.")] = None,
+    type_text: Annotated[str | None, Field(description="Instead of clicking, type this text into the focused field (Windows), e.g. a value after selecting a field. One line, up to 200 characters; press return separately. Needs confirm=True if the last screenshot shows a button that starts, sends or discards something, since typed letters can trigger a dialog's buttons.")] = None,
     confirm: Annotated[bool, Field(description="Needed to click a button that prints, sends, pauses, stops, deletes or discards (e.g. 'Start Print', 'End', 'No' in a save dialog). Set True only after the user said yes to that exact click in this conversation.")] = False,
 ) -> list:
-    """Click a button by its text (or at a point, or press one key) in the Anycubic Slicer Next window, then return a
-    fresh screenshot and text of it.
+    """Click a button by its text (or at a point, press a key or type text) in the Anycubic Slicer Next window, then
+    return a fresh screenshot and text of it.
+
+    Dropdowns (process preset, support base/interface, the arrow next to Remote Print) open as their own popup: click
+    the box once, look at the returned screenshot, then click the entry (down/up plus return also works, but
+    return needs confirm=True). ctrl+i opens the import dialog, ctrl+r slices the plate.
 
     Take slicer_screenshot first. Clicks only land inside the slicer's window, only when it's the frontmost window,
     and never in its title bar. Buttons that start, send, pause, stop, delete or discard something are refused unless
-    confirm=True, which needs the user's explicit yes to that click. macOS only; needs Accessibility permission for the
-    app running this server, which is the user's decision."""
+    confirm=True, which needs the user's explicit yes to that click. macOS (needs Accessibility permission for the
+    app running this server, which is the user's decision) and Windows."""
+    if _LAST_SHOT.get("blocked"):
+        raise ValueError(_LAST_SHOT["blocked"])
     if key:
-        k = key.strip().lower()
-        if k in ("return", "enter", "delete") and not confirm:
-            raise ValueError(f"'{k}' can answer a dialog or delete a selection, so it needs confirm=True after the user's yes.")
+        k = key.strip().lower().replace(" ", "")
+        if k not in FREE_KEYS and not confirm:
+            raise ValueError(f"'{k}' can press a focused button, answer a dialog or delete something, so it needs "
+                             "confirm=True after the user's yes to exactly that.")
         done = win.press(INSTALL, k)
+        return [*_window_shot({"done": done})]
+    if type_text is not None:
+        risky = [win.guarded_label(i["text"]) for i in _LAST_SHOT.get("items", [])]
+        if "size" not in _LAST_SHOT:
+            raise ValueError("Take slicer_screenshot first and click into the field to type in.")
+        if any(risky) and not confirm:
+            raise ValueError(f"The window shows '{next(r for r in risky if r)}'; typed letters could trigger it. Ask the "
+                             "user, then type with confirm=True.")
+        done = win.type_text(INSTALL, type_text)
         return [*_window_shot({"done": done})]
     if "size" not in _LAST_SHOT:
         raise ValueError("Take slicer_screenshot first, then click on something in it.")
@@ -1095,8 +1226,8 @@ def cloud_printer_status(
     fan, speed mode, firmware and the loaded slots. Returns the screenshot too: read values off it when a field is
     missing. With camera=True it also presses the camera panel's play button and returns a frame of the bed, the
     cloud counterpart of printer_camera_snapshot. Changes nothing on the printer; it only switches the window's tab
-    and, with camera, starts and stops the stream. macOS only, needs the slicer open and
-    signed in, plus Screen Recording and Accessibility permission for the app running this server."""
+    and, with camera, starts and stops the stream. macOS and Windows; needs the slicer open, signed in and set to
+    English, and on macOS Screen Recording and Accessibility permission for the app running this server."""
     meta, items, data = cloud.workbench(INSTALL)
     shot = cloud.SHOT.read_bytes()
     out: list = [Image(data=shot, format="png")]

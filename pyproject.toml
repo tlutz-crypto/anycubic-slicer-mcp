@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anycubic-slicer-mcp"
-version = "1.4.1"
-description = "MCP server that lets AI agents slice, preview, diagnose and optimise 3D prints with Anycubic Slicer Next (Windows and macOS), and send and watch prints over LAN mode or Anycubic Cloud"
+version = "1.6.1"
+description = "Windows fork of anycubic-slicer-mcp: MCP server that lets AI agents slice, preview, diagnose and optimise 3D prints with Anycubic Slicer Next (Windows and macOS), and send and watch prints over LAN mode or Anycubic Cloud"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "pcb" }]
+authors = [{ name = "pcb" }, { name = "tlutz-crypto" }]
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.20,<2",
@@ -21,6 +21,14 @@ dependencies = [
     "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=10; sys_platform == 'darwin'",
     "pyobjc-framework-Vision>=10; sys_platform == 'darwin'",
+    "winrt-runtime>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Globalization>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=2.0; sys_platform == 'win32'",
 ]
 keywords = ["mcp", "model-context-protocol", "anycubic", "anycubic-slicer-next", "kobra", "3d-printing",
             "slicer", "gcode", "ai", "claude", "cursor", "antigravity"]
@@ -41,9 +49,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://pri-te-sh.github.io/anycubic-slicer-mcp/"
-Repository = "https://github.com/pri-te-sh/anycubic-slicer-mcp"
-Issues = "https://github.com/pri-te-sh/anycubic-slicer-mcp/issues"
+Homepage = "https://github.com/tlutz-crypto/anycubic-slicer-mcp"
+Upstream = "https://github.com/pri-te-sh/anycubic-slicer-mcp"
+Repository = "https://github.com/tlutz-crypto/anycubic-slicer-mcp"
+Issues = "https://github.com/tlutz-crypto/anycubic-slicer-mcp/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

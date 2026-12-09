@@ -134,3 +134,22 @@ def test_select_presets_refuses_while_the_slicer_is_open(fake_install, monkeypat
     monkeypatch.setattr(win, "running", lambda install: True)
     with pytest.raises(win.WindowError, match="restart_slicer"):
         win.select_presets(fake_install, "Test Printer 0.4 nozzle", None, None, None)
+
+
+def test_windows_buttons_zone_and_german_labels_are_guarded():
+    from anycubic_slicer_mcp import window as w
+    win = {"x": 100.0, "y": 50.0, "w": 1600.0, "h": 900.0}
+    assert w.in_window_buttons(win, 1690, 60)                 # close button, top right
+    assert not w.in_window_buttons(win, 400, 60)              # Prepare/Preview tabs in the same top bar stay clickable
+    assert not w.in_window_buttons(win, 1690, 200)
+    assert w.in_window_buttons(win, 1450, 60, scale=1.5)      # zone grows with display scaling
+    for label in ("Druck starten", "• Überschreiben", "Nicht speichern", "Senden an Drucker", "Start Print"):
+        assert w.guarded_label(label), label
+    assert w.guarded_label("Vorschau") is None and w.norm("„ Print Plate") == "print plate"
+
+
+def test_model_check_is_exact_and_empty_units_are_ignored():
+    assert lan.same_model("Anycubic Kobra S1", "Kobra S1") and lan.same_model("Kobra X", "kobra x")
+    assert not lan.same_model("Anycubic Kobra S1 Max", "Kobra S1")  # bigger bed: must never pass
+    m, _ = lan.plan_slots([{"index": 0, "type": "PETG", "colour": "#F2F2F2"}], [{"box": 1, "slots": []}, *BOX], None)
+    assert m[0]["slot"] == 4

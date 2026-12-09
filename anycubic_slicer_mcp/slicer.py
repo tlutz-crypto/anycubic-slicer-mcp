@@ -1,7 +1,9 @@
 """Run Anycubic Slicer Next headless and collect the results."""
 from __future__ import annotations
 
+import functools
 import json
+import mmap
 import re
 import shutil
 import subprocess
@@ -169,6 +171,14 @@ class Slicer:
         return cfg, placed
 
     # -------------------------------------------------------------- run
+    def mixed_temp_state(self) -> str:
+        """'passed' when the user's Preferences allow mixed temperatures and this slicer's command line has the
+        matching switch; 'unsupported' when allowed but the slicer can't take it; 'off' when not allowed."""
+        pref = str((self.library.conf.get("app") or {}).get("enable_high_low_temp_mixed_printing", "")).lower()
+        if pref not in ("true", "1"):
+            return "off"
+        return "passed" if cli_knows(self.install.executable, "allow_mix_temp") else "unsupported"
+
     def _run(self, args: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
         exe = self.install.executable
         if not exe.is_file():
@@ -218,13 +228,63 @@ class Slicer:
             paths = [p for p in paths for _ in range(req.copies)]
         return paths
 
-    def slice(self, req: SliceRequest) -> dict[str, Any]:
-        t0 = time.time()
+    def _setup(self, req: SliceRequest) -> tuple[dict[str, Any], dict, dict]:
         if not req.models and not req.extra_meshes:
             raise ValueError("Give at least one model file.")
         self.library.reload()
         chosen = self.choose(req.printer, req.process, req.filaments)
+        for key in ("support_filament", "support_interface_filament"):
+            v = (req.overrides or {}).get(key)
+            if v is not None and not (str(v).isdigit() and int(v) <= len(chosen["filaments"])):
+                raise ValueError(f"{key} must be 0 (default: the object's filament) to {len(chosen['filaments'])}, "
+                                 f"the number of filaments; got {v!r}.")
         cfg, placed = self.configs(chosen, req.overrides, req.bed_type, req.filament_colours)
+        return chosen, cfg, placed
+
+    def _cli_args(self, req: SliceRequest, cfg: dict, work: Path, outdir: Path, export: str) -> list[str]:
+        """Write the configs into work and return the command line for them (without --slice and the models)."""
+        (work / "machine.json").write_text(json.dumps(cfg["machine"]), encoding="utf-8")
+        (work / "process.json").write_text(json.dumps(cfg["process"]), encoding="utf-8")
+        fil_files = []
+        for i, f in enumerate(cfg["filament"]):
+            fp = work / f"filament_{i + 1}.json"
+            fp.write_text(json.dumps(f), encoding="utf-8")
+            fil_files.append(fp.name)
+        args = ["--arrange", "1" if req.arrange else "0", "--orient", "1" if req.orient else "0",
+                "--load-settings", "machine.json;process.json", "--load-filaments", ";".join(fil_files),
+                "--outputdir", str(outdir), "--export-3mf", export]
+        if req.object_filaments:
+            ids = [int(i) for i in req.object_filaments]
+            if any(i < 1 or i > len(fil_files) for i in ids):
+                raise ValueError(f"object_filaments entries must be between 1 and {len(fil_files)}")
+            per_model = ids * (req.copies if req.copies and req.copies > 1 else 1)
+            args += ["--load-filament-ids", ",".join(str(i) for i in per_model)]
+        return args
+
+    def export_project(self, req: SliceRequest, out_dir: Path) -> tuple[Path, dict[str, Any]]:
+        """An unsliced project .3mf with the chosen printer, process, filaments and overrides baked in, for the
+        window to open with exactly these settings. Nothing is sliced, so no slicing checks run here; the window
+        runs them when the user slices there."""
+        chosen, cfg, placed = self._setup(req)
+        name = _safe_name(req.output_name or Path(req.models[0]).stem)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="acmcp-") as tmp:
+            work = Path(tmp)
+            models = self.prepare_models(req, work)
+            outdir = work / "out"
+            outdir.mkdir()
+            proc = self._run(self._cli_args(req, cfg, work, outdir, f"{name}.3mf") + [str(m) for m in models],
+                             work, req.timeout_s)
+            made = outdir / f"{name}.3mf"
+            if proc.returncode != 0 or not made.is_file():
+                raise SliceError(f"Couldn't build the project file (exit {proc.returncode}): {_tail(proc)}")
+            final = out_dir / made.name
+            shutil.move(str(made), final)
+        return final, {**chosen, "overrides_applied": placed}
+
+    def slice(self, req: SliceRequest) -> dict[str, Any]:
+        t0 = time.time()
+        chosen, cfg, placed = self._setup(req)
         first = Path(req.models[0]) if req.models else None
         out_dir = Path(req.output_dir).expanduser() if req.output_dir else (first.expanduser().resolve().parent if first else Path.cwd())
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -232,31 +292,19 @@ class Slicer:
         with tempfile.TemporaryDirectory(prefix="acmcp-") as tmp:
             work = Path(tmp)
             models = self.prepare_models(req, work)
-            (work / "machine.json").write_text(json.dumps(cfg["machine"]), encoding="utf-8")
-            (work / "process.json").write_text(json.dumps(cfg["process"]), encoding="utf-8")
-            fil_files = []
-            for i, f in enumerate(cfg["filament"]):
-                fp = work / f"filament_{i + 1}.json"
-                fp.write_text(json.dumps(f), encoding="utf-8")
-                fil_files.append(fp.name)
             outdir = work / "out"
             outdir.mkdir()
-            args = ["--slice", str(int(req.plate)), "--arrange", "1" if req.arrange else "0",
-                    "--orient", "1" if req.orient else "0",
-                    "--load-settings", "machine.json;process.json",
-                    "--load-filaments", ";".join(fil_files),
-                    "--outputdir", str(outdir), "--export-3mf", f"{name}.gcode.3mf"]
-            if req.object_filaments:
-                ids = [int(i) for i in req.object_filaments]
-                if any(i < 1 or i > len(fil_files) for i in ids):
-                    raise ValueError(f"object_filaments entries must be between 1 and {len(fil_files)}")
-                per_model = ids * (req.copies if req.copies and req.copies > 1 else 1)
-                args += ["--load-filament-ids", ",".join(str(i) for i in per_model)]
+            args = ["--slice", str(int(req.plate)),
+                    *self._cli_args(req, cfg, work, outdir, f"{name}.gcode.3mf")]
+            mixed = self.mixed_temp_state()
+            if mixed == "passed":
+                args.append("--allow-mix-temp")
             proc = self._run(args + [str(m) for m in models], work, req.timeout_s)
             gcodes = sorted(outdir.glob("plate_*.gcode"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
             three_mf = outdir / f"{name}.gcode.3mf"
             if proc.returncode != 0 or not gcodes:
-                raise SliceError(f"Slicing failed (exit {proc.returncode}): {_tail(proc)}")
+                raise SliceError(explain_failure(proc, self.library.conf, self.mixed_temp_state()) or
+                                 f"Slicing failed (exit {proc.returncode}): {_tail(proc)}")
             info = read_slice_info(three_mf) if three_mf.exists() else {}
             plates = []
             for g in gcodes:
@@ -272,6 +320,7 @@ class Slicer:
                 final_3mf = out_dir / three_mf.name
                 shutil.move(str(three_mf), final_3mf)
         warnings = [w for p in plates for w in p.pop("warnings", [])]
+        warnings += [w for w in conflict_warnings(proc) if w not in warnings]
         for p in plates:
             if p.get("outside_bed"):
                 warnings.append(f"Plate {p['plate']}: part of the model is outside the printable area.")
@@ -279,6 +328,9 @@ class Slicer:
             "ok": True,
             "printer": chosen["printer"], "process": chosen["process"], "filaments": chosen["filaments"],
             "overrides_applied": placed, "plates": plates,
+            **({"mixed_temperatures": "allowed by your Preferences ('Remove mixed temperature restriction'), "
+                                      "passed to the slicer as allow_mix_temp"} if mixed == "passed" else {}),
+            "support_filaments": support_filaments(plates[0].get("settings", {}) if plates else {}, chosen["filaments"]),
             "gcode_3mf": str(final_3mf) if final_3mf else None,
             "warnings": warnings + chosen["notes"],
             "elapsed_s": round(time.time() - t0, 1),
@@ -292,6 +344,114 @@ class Slicer:
             subprocess.Popen([str(self.install.executable), str(path)], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
                              creationflags=NO_WINDOW)
+
+
+@functools.lru_cache(maxsize=8)
+def _binary_has(path: str, mtime: float, needle: bytes) -> bool:
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(needle) != -1
+    except (OSError, ValueError):
+        return False
+
+
+def cli_knows(executable: Path, option: str) -> bool:
+    """Whether this slicer build defines a command-line option: its name is compiled into the program (on Windows
+    into AnycubicSlicer*.dll next to the .exe). Reading the binary is the only check that runs nothing."""
+    files = [executable, *executable.parent.glob("AnycubicSlicer*.dll")] if executable.is_file() else []
+    return any(_binary_has(str(f), f.stat().st_mtime, option.encode()) for f in files)
+
+
+def place_in_project(path: Path, prime_tower: list[float] | None = None,
+                     object_xy: list[float] | None = None) -> dict[str, Any]:
+    """Set where the window shows the prime tower and the part, in an unsliced project .3mf (rewritten in place).
+    The window reads the tower from project_settings.config (wipe_tower_x/y, one value per plate) and the part from
+    the build item's transform in 3D/3dmodel.model (last three numbers = x, y, z of the part's origin)."""
+    with zipfile.ZipFile(path) as z:
+        files = {i.filename: z.read(i) for i in z.infolist()}
+    done: dict[str, Any] = {}
+    if prime_tower:
+        key = "Metadata/project_settings.config"
+        cfg = json.loads(files[key])
+        plates = max(1, len(cfg.get("wipe_tower_x") or []))
+        cfg["wipe_tower_x"] = [f"{prime_tower[0]:g}"] * plates
+        cfg["wipe_tower_y"] = [f"{prime_tower[1]:g}"] * plates
+        files[key] = json.dumps(cfg, indent=4).encode("utf-8")
+        done["prime_tower_position"] = list(prime_tower)
+    if object_xy:
+        key = "3D/3dmodel.model"
+        text = files[key].decode("utf-8")
+        build = re.search(r"<build\b.*?</build>", text, re.S)
+        items = re.findall(r'<item\b[^>]*\btransform="([^"]+)"', build.group(0)) if build else []
+        if len(items) != 1:
+            raise ValueError(f"object_position moves a single part; this project has {len(items)}.")
+        nums = items[0].split()
+        if len(nums) != 12:
+            raise ValueError("Unexpected transform in the project file; the part wasn't moved.")
+        nums[9], nums[10] = f"{object_xy[0]:g}", f"{object_xy[1]:g}"
+        new_build = build.group(0).replace(f'transform="{items[0]}"', f'transform="{" ".join(nums)}"')
+        files[key] = (text[:build.start()] + new_build + text[build.end():]).encode("utf-8")
+        done["object_position"] = list(object_xy)
+    if done:
+        tmp = path.with_suffix(".tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        tmp.replace(path)
+    return done
+
+
+MIXED_TEMP = "nozzle temperatures are incompatible"
+CONFLICT = re.compile(r"conflict", re.I)
+
+
+def explain_failure(proc: subprocess.CompletedProcess, conf: dict[str, Any], mixed: str = "off") -> str | None:
+    """A plain-language reason for the failures the command line can't get past on its own."""
+    text = (proc.stderr or "") + (proc.stdout or "")
+    if MIXED_TEMP in text.lower():
+        reason = {
+            "unsupported": "'Remove mixed temperature restriction' is on in your Preferences, but this slicer version's "
+                           "command line has no switch to take it over (newer OrcaSlicer/BambuStudio bases have "
+                           "allow_mix_temp; once Anycubic ships it, this server passes your setting on by itself). "
+                           "Its only other switch (--no-check) would also turn off the G-code path collision check, "
+                           "so this server doesn't use it. ",
+            "passed": "Your Preferences allow mixed temperatures and that was passed on, but the slicer still refused: "
+                      "a filament's own recommended range is probably invalid. ",
+        }.get(mixed, "The slicer window can allow it under Preferences > 'Remove mixed temperature restriction'; "
+                     "turn that on first if you want it. ")
+        return ("The slicer refused these filaments: each one's nozzle temperature must lie inside the other "
+                "filaments' recommended range. " + reason
+                + "To slice anyway: open_in_slicer with model, printer, process and filaments, slice in the window, "
+                  "export the .gcode (or .gcode.3mf) and send it with send_print(file=..., slots=[...]).")
+    if CONFLICT.search(text) and ("wipe" in text.lower() or "tower" in text.lower() or "path" in text.lower()):
+        lines = [l for l in text.splitlines() if CONFLICT.search(l)]
+        return ("G-code path conflict, most likely the prime tower against a part: "
+                + " | ".join(l.strip() for l in lines[-3:])
+                + ". Move the prime tower with prime_tower_position=[x, y], move the part, or turn it off with "
+                  "overrides={'enable_prime_tower': false} if only one filament prints per layer.")
+    return None
+
+
+def conflict_warnings(proc: subprocess.CompletedProcess) -> list[str]:
+    text = (proc.stderr or "") + (proc.stdout or "")
+    return [f"G-code path conflict: {l.strip()}" for l in text.splitlines()
+            if CONFLICT.search(l) and "[trace]" not in l][-3:]
+
+
+def support_filaments(settings: dict[str, Any], filaments: list[str]) -> dict[str, Any]:
+    """Which filament really printed support base and interface, as written into the G-code."""
+    if str(settings.get("enable_support", "")) not in ("1", "true"):
+        return {"support": "off"}
+
+    def who(key: str) -> str:
+        raw = str(settings.get(key, "0")).split(",")[0].strip() or "0"
+        n = int(raw) if raw.isdigit() else 0
+        return (f"{n}: {filaments[n - 1]}" if 0 < n <= len(filaments) else f"{n}") if n else \
+            "0: default (the object's own filament)"
+    out = {"base": who("support_filament"), "interface": who("support_interface_filament")}
+    if str(settings.get("enable_prime_tower", "")) in ("1", "true") and settings.get("wipe_tower_x"):
+        out["prime_tower_at"] = [settings.get("wipe_tower_x"), settings.get("wipe_tower_y")]
+    return out
 
 
 def read_slice_info(three_mf: Path) -> dict[int, dict[str, Any]]:
